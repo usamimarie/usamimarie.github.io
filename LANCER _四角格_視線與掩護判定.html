@@ -1,0 +1,241 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>LANCER 四角格視線與掩護判定</title>
+<meta name="claude:search" content="LANCER 桌上角色扮演遊戲的四角格戰術地圖工具。可放置機甲與掩護物，選擇線性、錐形、濺射、爆發、威脅等範圍，判定視線、軟性掩護與硬性掩護。">
+<style>
+:root{--bg:#e9ecee;--panel:#fff;--ink:#18222b;--mute:#5b6974;--hex:#d9dee2;--edge:#fff;--red:#c12027;--me:#0f7c7a;--foe:#9c2b2b;--hard:#4b5560;--soft:#7a9a52;--los:#e0a100;color-scheme:light}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#131b22;--panel:#1d2831;--ink:#e6edf1;--mute:#9babb6;--hex:#27343e;--edge:#131b22;--hard:#8a96a1;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#131b22;--panel:#1d2831;--ink:#e6edf1;--mute:#9babb6;--hex:#27343e;--edge:#131b22;--hard:#8a96a1;color-scheme:dark}
+:root{box-sizing:border-box;padding-top:env(safe-area-inset-top,0);padding-bottom:env(safe-area-inset-bottom,0)}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.6 system-ui,"Noto Sans TC",sans-serif;padding:12px}
+h1{font-size:20px;margin:0 0 8px;border-left:8px solid var(--red);padding-left:10px}
+main{display:flex;flex-wrap:wrap;gap:12px;align-items:flex-start}
+#map{flex:3 1 520px;min-width:0}svg{width:100%;height:auto;touch-action:manipulation}
+aside{flex:1 1 280px;background:var(--panel);padding:12px}
+.row{display:flex;flex-wrap:wrap;gap:4px;margin-bottom:8px}
+button,select,input{font:inherit;color:var(--ink);background:var(--panel);border:1px solid var(--mute);padding:3px 9px}
+button{cursor:pointer}button[aria-pressed="true"]{background:var(--ink);color:var(--panel)}
+input[type=number]{width:4.5em}
+.r{width:100%;text-align:left;margin-top:4px}
+.r.on{border:2px solid var(--red)}
+small{color:var(--mute);display:block}
+polygon{stroke:var(--edge);stroke-width:2;cursor:pointer}
+text{pointer-events:none;font-weight:700;fill:#fff}
+line,.ov{pointer-events:none}
+</style>
+</head>
+<body>
+<h1>LANCER 視線與掩護判定</h1>
+<main>
+<div id="map"><svg id="svg" role="img" aria-label="四角格戰術地圖"></svg>
+<small>黃線：角落視線（虛線表示全部受阻）。紅線：中心掩護線。深灰＝硬掩（數字為高度），綠色＝軟掩。</small></div>
+<aside>
+<div class="row" id="tools"></div>
+<div class="row"><label>放置大小／高度 <select id="size"><option>1</option><option>2</option><option>3</option><option>4</option></select></label></div>
+<div class="row">
+<label>範圍 <select id="pat"><option value="single">單體射擊</option><option value="line">線性 ⇗</option><option value="cone">錐形 🎉</option><option value="blast">濺射 🕀</option><option value="burst">爆發 ◈</option><option value="threat">威脅 ⦻</option></select></label>
+<label>X <input id="x" type="number" min="1" max="20" value="3"></label>
+<label>射程 ⌿ <input id="rng" type="number" min="1" max="30" value="10"></label>
+</div>
+<div class="row">
+<label>攻擊 <select id="type"><option value="r">遠距</option><option value="m">肉搏</option><option value="t">科技</option></select></label>
+<label><input type="checkbox" id="arc"> 拋射</label>
+<label>肉搏威脅 <input id="thr" type="number" min="1" max="20" value="1"></label>
+</div>
+<small>硬性掩護：目標鄰接掩護且未被夾擊。視線：只有高於雙方大小的硬掩會擋住。掩護線：任一佔據格中心到目標任一格中心。</small>
+<div id="out" aria-live="polite"></div>
+</aside>
+</main>
+<script>
+const C=40,COLS=15,ROWS=11,$=id=>document.getElementById(id);
+const D=[[1,0],[1,-1],[0,-1],[-1,-1],[-1,0],[-1,1],[0,1],[1,1]];
+const k=h=>h[0]+','+h[1], px=h=>[C*h[0],C*h[1]];
+const at=(c,r)=>[c,r];
+const dist=(a,b)=>Math.max(Math.abs(a[0]-b[0]),Math.abs(a[1]-b[1]));
+const cells=[];for(let r=0;r<ROWS;r++)for(let c=0;c<COLS;c++)cells.push(at(c,r));
+const onMap=new Set(cells.map(k));
+const foot=u=>{const f=[];for(let y=0;y<u.s;y++)for(let x=0;x<u.s;x++)f.push([u.p[0]+x,u.p[1]+y]);return f};
+const gap=(A,B)=>Math.min(...A.flatMap(a=>B.map(b=>dist(a,b))));
+const mid=f=>f.map(px).reduce((s,p)=>[s[0]+p[0]/f.length,s[1]+p[1]/f.length],[0,0]);
+const corners=h=>{const[x,y]=px(h),a=C/2;return[[x-a,y-a],[x+a,y-a],[x+a,y+a],[x-a,y+a]]};
+
+let units=[{p:at(3,6),s:1,f:0},{p:at(6,4),s:1,f:1},{p:at(11,7),s:2,f:1}];
+let hard=new Map([[k([4,6]),1],[k([5,6]),1],[k([4,7]),1],[k([5,7]),1]]), soft=new Set(['10,3','9,4']);
+let atk=units[0],aim=units[1].p,focus=null,moving=null,tool='aim';
+
+/* 線段是否穿過四角格內部 */
+function hits(a,b,h){
+  const c=px(h);let t0=0,t1=1;
+  for(let i=0;i<4;i++){
+    const n=[[1,0],[0,1],[-1,0],[0,-1]][i];
+    const num=C/2-((a[0]-c[0])*n[0]+(a[1]-c[1])*n[1]), den=(b[0]-a[0])*n[0]+(b[1]-a[1])*n[1];
+    if(Math.abs(den)<1e-9){if(num<0)return false;continue}
+    if(den>0)t1=Math.min(t1,num/den);else t0=Math.max(t0,num/den);
+  }
+  return t1-t0>.002;
+}
+/* 向兩側微移：擦過單一格邊角可通過，沿兩格交界穿牆則不行 */
+function clear(a,b,blocks){
+  const dx=b[0]-a[0],dy=b[1]-a[1],l=Math.hypot(dx,dy)||1,nx=-dy/l*.3,ny=dx/l*.3;
+  return [1,-1].some(s=>{const p=[a[0]+nx*s,a[1]+ny*s],q=[b[0]+nx*s,b[1]+ny*s];return !blocks.some(h=>hits(p,q,h))});
+}
+const unkey=s=>s.split(',').map(Number);
+function clusters(min){
+  const left=new Set([...hard].filter(e=>e[1]>=min).map(e=>e[0])),out=[];
+  for(const s of left){
+    left.delete(s);const g=[unkey(s)];
+    for(const h of g)for(const d of D){const n=k([h[0]+d[0],h[1]+d[1]]);if(left.delete(n))g.push(unkey(n))}
+    out.push(g);
+  }
+  return out;
+}
+function judge(src,size,t){
+  const T=foot(t),walls=[...hard].filter(e=>e[1]>Math.max(size,t.s)).map(e=>unkey(e[0]));
+  let sight=null,tries=[];
+  for(const a of src.flatMap(corners))for(const b of T.flatMap(corners)){
+    const d=Math.hypot(a[0]-b[0],a[1]-b[1]);
+    if((!sight||d<sight.d)&&clear(a,b,walls))sight={a,b,d};
+    tries.push({a,b,d});
+  }
+  tries.sort((p,q)=>p.d-q.d);
+  const adj=clusters(t.s).filter(g=>gap(g,T)==1),all=adj.flat();
+  const flank=src.some(s=>T.some(h=>clear(px(s),px(h),all)));
+  const isHard=all.length>0&&!flank;
+  const srcKeys=new Set(src.map(k));
+  const tKeys=new Set(T.map(k));
+  const softCells=[...soft].filter(s=>!srcKeys.has(s)&&!tKeys.has(s)).map(unkey);
+  /* 攻擊者可越過自己的掩護來源（鄰接且大小不大於自己）；濺射從中心起算，不適用 */
+  const own=$('pat').value=='blast'?new Set():new Set(clusters(1).filter(g=>gap(g,src)==1).flat().map(k).filter(c=>hard.get(c)<=size));
+  const tall=[...hard].filter(e=>e[1]>=t.s&&!own.has(e[0])).map(e=>unkey(e[0]));
+  const pairs=src.flatMap(s=>T.map(h=>[px(s),px(h)]));
+  const open=pairs.find(p=>clear(p[0],p[1],[...softCells,...tall]));
+  const isSoft=!open||T.every(h=>soft.has(k(h)));
+  const [a,b]=open||[mid(src),mid(T)];
+  return {sight,tries,a,b,cover:isHard?2:isSoft?1:0,flanked:all.length>0&&flank};
+}
+function line(o,to,n){
+  const d=dist(o,to),out=[];if(!d)return out;
+  for(let i=1;i<=n;i++)out.push([0,1].map(j=>Math.round(o[j]+(to[j]-o[j])*i/d+1e-6)));
+  return out;
+}
+/* 八方向錐形：正向第 i 排寬 i 格；斜向為階梯三角 */
+function cones(st,X){
+  const out=[];
+  for(const d of D){
+    const diag=d[0]&&d[1];
+    for(const m of diag?[1]:[1,-1]){
+      const w=[];
+      for(let a=0;a<X;a++){
+        if(diag)for(let b=0;a+b<X;b++)w.push([st[0]+a*d[0],st[1]+b*d[1]]);
+        else for(let j=-Math.floor(a/2);j<=Math.ceil(a/2);j++)w.push([st[0]+a*d[0]-j*m*d[1],st[1]+a*d[1]+j*m*d[0]]);
+      }
+      out.push(w);
+    }
+  }
+  return out;
+}
+function area(){
+  const pat=$('pat').value,X=Math.max(1,+$('x').value||1),F=foot(atk),own=new Set(F.map(k));
+  if(pat=='burst'||pat=='threat')return cells.filter(h=>!own.has(k(h))&&gap(F,[h])<=X);
+  if(!aim)return[];
+  if(pat=='blast')return cells.filter(h=>dist(h,aim)<=X);
+  if(pat=='line'){const o=[...F].sort((a,b)=>dist(a,aim)-dist(b,aim))[0];return line(o,aim,X).filter(h=>!own.has(k(h)))}
+  if(pat=='cone'){
+    let best=[],score=1e9;const g=px(aim);
+    for(const f of F)for(const d of D){
+      const st=[f[0]+d[0],f[1]+d[1]];if(own.has(k(st)))continue;
+      for(const w of cones(st,X)){
+        if(w.some(h=>own.has(k(h))))continue;
+        const m=mid(w),sc=Math.hypot(m[0]-g[0],m[1]-g[1])+(w.some(h=>k(h)==k(aim))?0:1000);
+        if(sc<score){score=sc;best=w}
+      }
+    }
+    return best;
+  }
+  return[];
+}
+const unitAt=h=>units.find(u=>foot(u).some(c=>k(c)==k(h)));
+const name=u=>(u.f?'敵方 ':'我方 ')+(units.filter(v=>v.f==u.f).indexOf(u)+1);
+
+function draw(){
+  const pat=$('pat').value,type=$('type').value,R=+$('rng').value,arc=$('arc').checked;
+  const F=foot(atk),A=area(),inA=new Set(A.map(k));
+  const src=pat=='blast'&&aim?[aim]:F;
+  let list=[],notes=[];
+  if(pat=='single'){const u=aim&&unitAt(aim);if(u&&u!=atk)list=[u]}
+  else list=units.filter(u=>(u!=atk||pat=='blast')&&foot(u).some(h=>inA.has(k(h))));
+  if(pat=='blast'&&aim){
+    const walls=[...hard].filter(e=>e[1]>atk.s).map(e=>unkey(e[0])).filter(h=>k(h)!=k(aim));
+    if(gap(F,[aim])>R)notes.push('濺射中心超出射程。');
+    else if(!arc&&!F.some(f=>corners(f).some(a=>corners(aim).some(b=>clear(a,b,walls)))))notes.push('攻擊者看不到濺射中心。');
+  }
+  const engaged=type=='r'&&units.some(u=>u.f!=atk.f&&gap(F,foot(u))==1);
+  const res=list.map(u=>({u,...judge(src,atk.s,u)}));
+  if(!res.some(r=>r.u==focus))focus=res[0]?.u||null;
+
+  let s='';
+  for(const h of cells){
+    const key=k(h),H=hard.get(key);
+    const pts=corners(h).join(' ');
+    s+=`<polygon data-h="${key}" points="${pts}" fill="${H?'var(--hard)':soft.has(key)?'var(--soft)':'var(--hex)'}"/>`;
+    if(inA.has(key))s+=`<polygon class="ov" points="${pts}" fill="var(--red)" opacity=".45"/>`;
+    if(H){const[x,y]=px(h);s+=`<text x="${x}" y="${y+5}" text-anchor="middle">${H}</text>`}
+  }
+  for(const u of units){
+    for(const h of foot(u))s+=`<polygon class="ov" points="${corners(h).join(' ')}" fill="var(${u.f?'--foe':'--me'})" opacity=".92" ${u==atk?'style="stroke:var(--los);stroke-width:3"':''}/>`;
+    const[x,y]=mid(foot(u));s+=`<text x="${x}" y="${y+5}" text-anchor="middle" font-size="13">${name(u).replace('方 ','')}</text>`;
+  }
+  if(pat=='blast'&&aim){const[x,y]=px(aim);s+=`<circle class="ov" cx="${x}" cy="${y}" r="6" fill="var(--los)"/>`}
+  const L=(a,b,c,w,d='')=>`<line x1="${a[0]}" y1="${a[1]}" x2="${b[0]}" y2="${b[1]}" stroke="${c}" stroke-width="${w}" stroke-dasharray="${d}"/>`;
+  const f=res.find(r=>r.u==focus);
+  if(f){
+    if(f.sight)s+=L(f.sight.a,f.sight.b,'var(--los)',2.5);
+    else for(const t of [f.tries[0],f.tries[8]].filter(Boolean))s+=L(t.a,t.b,'var(--los)',2,'5 4');
+    s+=L(f.a,f.b,'#ff2b2b',4);
+  }
+  $('svg').setAttribute('viewBox',`${-C/2-2} ${-C/2-2} ${C*COLS+4} ${C*ROWS+4}`);
+  $('svg').innerHTML=s;
+
+  let o=`<b>攻擊者：${name(atk)}（大小 ${atk.s}）</b>`;
+  if(pat=='threat')o+=`<small>紅色為守望反應範圍。預設威脅 ⦻1，請自行調整 X。</small>`;
+  for(const n of notes)o+=`<div>⚠ ${n}</div>`;
+  if(!res.length)o+=`<small>${pat=='single'?'用「瞄準」點一個目標。':pat=='burst'||pat=='threat'?'範圍內沒有其他角色。':'用「瞄準」點地圖決定方向或中心，目前沒有角色受影響。'}</small>`;
+  for(const r of res){
+    const d=gap(F,foot(r.u)),seen=r.sight||arc,c=type=='r'?r.cover:0;
+    let v;
+    if(pat=='single'&&type=='m'&&d>+$('thr').value)v='超出威脅範圍，無法肉搏';
+    else if(pat=='single'&&type!='m'&&d>R)v='超出射程，不是有效目標';
+    else if(!seen)v='沒有視線，無法攻擊';
+    else if(type!='r')v=(type=='m'?'肉搏':'科技')+'攻擊忽略掩護';
+    else{const n=c+(engaged?1:0);v=`難度 +${n} ⊖`}
+    o+=`<button class="r ${r.u==focus?'on':''}" data-u="${units.indexOf(r.u)}"><b>${name(r.u)}：${v}</b><small>距離 ${d}。視線${r.sight?'成立':arc?'受阻（拋射可攻擊）':'受阻'}。掩護：${['無','軟性 +1','硬性 +2'][r.cover]}${engaged?'。交戰 +1':''}${r.flanked?'。夾擊：鄰接的硬掩無效':''}</small></button>`;
+  }
+  $('out').innerHTML=o;
+  $('tools').innerHTML=Object.entries({pick:'選攻擊者',aim:'瞄準',move:'移動',me:'＋我方',foe:'＋敵方',hard:'硬掩',soft:'軟掩',del:'清除'}).map(([t,n])=>`<button data-t="${t}" aria-pressed="${t==tool}">${n}</button>`).join('');
+}
+const fits=u=>foot(u).every(h=>onMap.has(k(h))&&!hard.has(k(h))&&units.every(v=>v==u||!foot(v).some(c=>k(c)==k(h))));
+$('svg').onclick=e=>{
+  const key=e.target.dataset.h;if(!key)return;
+  const h=unkey(key),u=unitAt(h),size=+$('size').value;
+  if(tool=='pick'){if(u){atk=u;aim=null;tool='aim'}}
+  else if(tool=='aim')aim=h;
+  else if(tool=='move'){
+    if(u)moving=u;
+    else if(moving){const old=moving.p;moving.p=h;if(!fits(moving))moving.p=old;else moving=null}
+  }else if(tool=='me'||tool=='foe'){const n={p:h,s:size,f:tool=='foe'?1:0};if(fits(n))units.push(n)}
+  else if(tool=='hard'){if(!u){hard.set(key,size);soft.delete(key)}}
+  else if(tool=='soft'){soft.add(key);hard.delete(key)}
+  else{if(u&&u!=atk)units=units.filter(v=>v!=u);else{hard.delete(key);soft.delete(key)}}
+  draw();
+};
+$('tools').onclick=e=>{const t=e.target.dataset.t;if(t){tool=t;moving=null;draw()}};
+$('out').onclick=e=>{const b=e.target.closest('[data-u]');if(b){focus=units[b.dataset.u];draw()}};
+for(const id of['pat','x','rng','type','arc','thr'])$(id).oninput=draw;
+draw();
+</script>
+</body>
+</html>
